@@ -5,11 +5,11 @@ import { notFound, redirect } from "next/navigation"
 import { verifyToken } from "@/lib/auth"
 import AppLayout from "@/components/app-layout"
 import { Card, CardContent } from "@/components/ui/card"
-import { ExternalLink, Eye, EyeOff, Globe, MapPin, UserRound } from "lucide-react"
+import { Check, ExternalLink, Globe, MapPin, RotateCcw, UserRound, X } from "lucide-react"
 import prisma from "@/lib/prisma"
 import { nameToSlug } from "@/lib/directory"
 import { CATEGORY_LABELS, CATEGORY_ORDER, type DomainCategory } from "@/lib/domain-radar"
-import { setDomainHidden } from "./actions"
+import { setDomainReview } from "./actions"
 
 export const metadata: Metadata = {
   title: "New Political Domains - Inbox.GOP",
@@ -25,9 +25,18 @@ type DomainRow = {
   state: string | null
   linkedEntityId: string | null
   confidence: string
-  hidden: boolean
+  reviewStatus: string
+  reviewReason: string | null
   registeredOn: Date
 }
+type ReviewView = "approved" | "pending" | "rejected"
+
+const VIEW_LABELS: Record<ReviewView, string> = {
+  approved: "Approved",
+  pending: "Pending review",
+  rejected: "Rejected",
+}
+const VIEW_ORDER: ReviewView[] = ["approved", "pending", "rejected"]
 type CategoryCount = { category: string; _count: { _all: number } }
 type StateCount = { state: string | null }
 
@@ -74,7 +83,7 @@ function splitDomain(domain: string): { name: string; tld: string } {
 export default async function NewDomainsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ category?: string; state?: string; days?: string; q?: string; low?: string; hidden?: string }>
+  searchParams: Promise<{ category?: string; state?: string; days?: string; q?: string; view?: string }>
 }) {
   const params = await searchParams
 
@@ -95,17 +104,13 @@ export default async function NewDomainsPage({
   since.setUTCDate(since.getUTCDate() - days)
   since.setUTCHours(0, 0, 0, 0)
 
-  const showHidden = params.hidden === "1"
-  const showLow = !showHidden && params.low === "1"
+  const view: ReviewView = (VIEW_ORDER as string[]).includes(params.view ?? "") ? (params.view as ReviewView) : "approved"
 
-  // Default view: US-likely matches only. Low confidence and hidden domains are opt-in.
-  const visibilityWhere = showHidden
-    ? { hidden: true }
-    : { hidden: false, ...(showLow ? {} : { confidence: { in: ["high", "medium"] } }) }
-  const windowWhere = { registeredOn: { gte: since }, ...visibilityWhere }
+  // Only domains a reviewer approved show by default; pending and rejected are separate views.
+  const windowWhere = { registeredOn: { gte: since }, reviewStatus: view }
   const sinceWhere = { registeredOn: { gte: since } }
 
-  const [rowsRaw, categoryCountsRaw, stateCountsRaw, lastScan, lowCount, hiddenCount] = await Promise.all([
+  const [rowsRaw, categoryCountsRaw, stateCountsRaw, lastScan, statusCountsRaw] = await Promise.all([
     prisma.newDomainRegistration.findMany({
       where: {
         ...windowWhere,
@@ -123,9 +128,15 @@ export default async function NewDomainsPage({
       _count: { _all: true },
     }),
     prisma.newDomainRegistration.aggregate({ _max: { firstSeenAt: true } }),
-    prisma.newDomainRegistration.count({ where: { ...sinceWhere, hidden: false, confidence: "low" } }),
-    prisma.newDomainRegistration.count({ where: { ...sinceWhere, hidden: true } }),
+    prisma.newDomainRegistration.groupBy({ by: ["reviewStatus"], where: sinceWhere, _count: { _all: true } }),
   ])
+
+  const statusCounts = new Map(
+    (statusCountsRaw as { reviewStatus: string; _count: { _all: number } }[]).map((row) => [
+      row.reviewStatus,
+      row._count._all,
+    ]),
+  )
 
   // lib/prisma is loosely typed, so give the query results their shapes here.
   const rows = rowsRaw as DomainRow[]
@@ -158,20 +169,19 @@ export default async function NewDomainsPage({
 
   const filtersActive = !!(category || state || search)
 
-  function hrefFor(nextCategory?: string, view: { low?: boolean; hidden?: boolean } = { low: showLow, hidden: showHidden }): string {
+  function hrefFor(nextCategory?: string, nextView: ReviewView = view): string {
     const query = new URLSearchParams()
     if (nextCategory) query.set("category", nextCategory)
     if (state) query.set("state", state)
     if (search) query.set("q", search)
     if (days !== DEFAULT_DAYS) query.set("days", String(days))
-    if (view.low) query.set("low", "1")
-    if (view.hidden) query.set("hidden", "1")
+    if (nextView !== "approved") query.set("view", nextView)
     const qs = query.toString()
     return qs ? `/directory/new-domains?${qs}` : "/directory/new-domains"
   }
 
-  const viewToggleClass =
-    "inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+  const iconButtonClass =
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:opacity-0 md:group-hover:opacity-100"
 
   const controlClass =
     "h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -191,7 +201,7 @@ export default async function NewDomainsPage({
             <p className="text-sm text-muted-foreground mt-0.5 max-w-2xl">
               Newly registered domains that look like US campaigns, such as &quot;name for senate&quot; or names of
               candidates we track. Scanned daily from a free sample of new registrations, so it won&apos;t catch
-              every domain. Domains with no US signal are tucked under low confidence.
+              every domain. Each match is checked by Grok before it shows up under Approved.
             </p>
             <p className="text-xs text-muted-foreground mt-1">
               {lastScan._max.firstSeenAt
@@ -262,30 +272,29 @@ export default async function NewDomainsPage({
             )}
             <span className="ml-auto text-sm text-muted-foreground">
               {filtersActive ? `${rows.length} of ${totalInWindow}` : totalInWindow}{" "}
-              {showHidden ? "hidden " : ""}
+              {view === "approved" ? "" : `${view} `}
               {totalInWindow === 1 ? "domain" : "domains"} in the last {days} {days === 1 ? "day" : "days"}
               {rows.length === MAX_ROWS ? ` (showing the first ${MAX_ROWS})` : ""}
             </span>
           </form>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {showHidden ? (
-              <Link href={hrefFor(category, {})} className={viewToggleClass}>
-                Back to domains
+          <nav aria-label="Review status" className="inline-flex w-fit items-center gap-1 rounded-lg border border-border/60 bg-muted/40 p-1">
+            {VIEW_ORDER.map((value) => (
+              <Link
+                key={value}
+                href={hrefFor(category, value)}
+                aria-current={view === value ? "page" : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  view === value
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {VIEW_LABELS[value]}
+                <span className="tabular-nums opacity-70">{statusCounts.get(value) ?? 0}</span>
               </Link>
-            ) : (
-              <>
-                <Link href={hrefFor(category, { low: !showLow })} className={viewToggleClass}>
-                  {showLow ? "Hide low confidence" : "Show low confidence"}
-                  <span className="tabular-nums opacity-80">{lowCount}</span>
-                </Link>
-                <Link href={hrefFor(category, { hidden: true })} className={viewToggleClass}>
-                  Hidden
-                  <span className="tabular-nums opacity-80">{hiddenCount}</span>
-                </Link>
-              </>
-            )}
-          </div>
+            ))}
+          </nav>
         </div>
 
         <div className="flex-1 px-4 md:px-6 py-6 space-y-8">
@@ -302,7 +311,11 @@ export default async function NewDomainsPage({
                   <p className="text-sm text-muted-foreground max-w-md leading-relaxed">
                     {filtersActive
                       ? "Nothing matches these filters in the selected time range. Try clearing them or widening the range."
-                      : "Matches appear after the daily scan runs."}
+                      : view === "approved"
+                        ? "Domains show up here once they have been reviewed and approved. Check the Pending review tab for domains waiting on a decision."
+                        : view === "pending"
+                          ? "Nothing is waiting for review."
+                          : "No domains have been rejected in this time range."}
                   </p>
                 </CardContent>
               </Card>
@@ -344,20 +357,36 @@ export default async function NewDomainsPage({
                             />
                             <span className="sr-only"> (opens in a new tab)</span>
                           </a>
-                          <form action={setDomainHidden}>
-                            <input type="hidden" name="id" value={row.id} />
-                            <input type="hidden" name="hidden" value={row.hidden ? "0" : "1"} />
-                            <button
-                              type="submit"
-                              title={row.hidden ? "Restore this domain" : "Hide this domain"}
-                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:opacity-0 md:group-hover:opacity-100"
-                            >
-                              {row.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                              <span className="sr-only">
-                                {row.hidden ? "Restore" : "Hide"} {row.domain}
-                              </span>
-                            </button>
-                          </form>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {row.reviewStatus !== "approved" && (
+                              <form action={setDomainReview}>
+                                <input type="hidden" name="id" value={row.id} />
+                                <input type="hidden" name="status" value="approved" />
+                                <button
+                                  type="submit"
+                                  title={row.reviewStatus === "rejected" ? "Restore and approve" : "Approve this domain"}
+                                  className={iconButtonClass}
+                                >
+                                  {row.reviewStatus === "rejected" ? (
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Check className="h-3.5 w-3.5" />
+                                  )}
+                                  <span className="sr-only">Approve {row.domain}</span>
+                                </button>
+                              </form>
+                            )}
+                            {row.reviewStatus !== "rejected" && (
+                              <form action={setDomainReview}>
+                                <input type="hidden" name="id" value={row.id} />
+                                <input type="hidden" name="status" value="rejected" />
+                                <button type="submit" title="Reject this domain" className={iconButtonClass}>
+                                  <X className="h-3.5 w-3.5" />
+                                  <span className="sr-only">Reject {row.domain}</span>
+                                </button>
+                              </form>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
@@ -366,9 +395,9 @@ export default async function NewDomainsPage({
                             <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${accent.dot}`} />
                             {label}
                           </span>
-                          {row.confidence === "low" && (
-                            <span className="inline-flex items-center rounded border border-dashed border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                              Low confidence
+                          {view === "pending" && (
+                            <span className="inline-flex items-center rounded border border-dashed border-border px-1.5 py-0.5 text-[11px] font-medium capitalize text-muted-foreground">
+                              {row.confidence} confidence
                             </span>
                           )}
                           {row.state && (
@@ -387,6 +416,11 @@ export default async function NewDomainsPage({
                             </Link>
                           )}
                         </div>
+                        {row.reviewReason && view !== "pending" && (
+                          <p className="line-clamp-2 text-xs text-muted-foreground" title={row.reviewReason}>
+                            {row.reviewReason}
+                          </p>
+                        )}
                       </li>
                     )
                   })}

@@ -184,7 +184,6 @@ import {
   deleteNewsArticle,
   type DonationIdentifiers,
 } from "@/lib/ci-entity-utils"
-import { sendCiEntityCreatedByApiNotification } from "@/lib/ci-api-notifications"
 import { listPendingDomains, reviewDomains } from "@/lib/domain-review"
 import { nameToSlug } from "@/lib/directory-utils"
 import { searchContent, getInboxPlacement, listNewCampaignLaunches } from "@/lib/ci-content-search"
@@ -506,7 +505,6 @@ const handler = createMcpHandler(
           await assertAutomationEnabled()
 
           const apiKeyId = extra.authInfo!.extra!.apiKeyId as string
-          const apiKeyName = extra.authInfo!.extra!.apiKeyName as string
           await enforceCiRateLimit(apiKeyId, "create_entity")
 
           const existing = await prisma.ciEntity.findUnique({ where: { name } })
@@ -539,17 +537,6 @@ const handler = createMcpHandler(
             entityId: result.entity.id,
             afterState: { name, type, description, party, state, donationIdentifiers, ballotpediaUrl },
           })
-
-          sendCiEntityCreatedByApiNotification({
-            entityId: result.entity.id,
-            entityName: name,
-            entityType: type,
-            party,
-            state,
-            reasoning,
-            apiKeyName,
-            createdAt: new Date(),
-          }).catch((err) => console.error("[v0] Failed to send CI entity creation alert email:", err))
 
           return {
             content: [

@@ -184,7 +184,7 @@ import {
   deleteNewsArticle,
   type DonationIdentifiers,
 } from "@/lib/ci-entity-utils"
-import { sendCiEntityCreatedByApiNotification } from "@/lib/ci-api-notifications"
+import { listPendingDomains, reviewDomains } from "@/lib/domain-review"
 import { nameToSlug } from "@/lib/directory-utils"
 import { searchContent, getInboxPlacement, listNewCampaignLaunches } from "@/lib/ci-content-search"
 import { SUBJECT_PATTERNS } from "@/lib/subject-line-classifier"
@@ -328,6 +328,75 @@ const handler = createMcpHandler(
       },
     )
 
+    // ── list_pending_domains ──────────────────────────────────────────────
+    server.registerTool(
+      "list_pending_domains",
+      {
+        title: "List Pending Domains",
+        description:
+          'Lists newly registered domains waiting for review in the "New Political Domains" queue, highest-confidence first. A keyword scan flagged each one as possibly a US political campaign, but the scan is noisy: it lets through non-US sites, crypto/spam, unrelated businesses and trolling. Returns id, domain, category, matchedKeyword, state, scan confidence, registeredOn and linkedEntityName (a tracked candidate whose name appears in the domain). Check each domain (open it, or search the web for the name when it has no live site yet), then submit decisions with review_domains. Gated by ci:read.',
+        inputSchema: {
+          limit: z.number().int().min(1).max(100).default(50),
+        },
+      },
+      async ({ limit }, extra) => {
+        try {
+          requireCiScope(extra.authInfo?.scopes, CI_SCOPES.READ)
+          const result = await listPendingDomains(limit)
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] }
+        } catch (error) {
+          return toolError(error)
+        }
+      },
+    )
+
+    // ── review_domains ────────────────────────────────────────────────────
+    server.registerTool(
+      "review_domains",
+      {
+        title: "Review Domains",
+        description:
+          'Approves or rejects domains from the "New Political Domains" queue. Approved domains appear on the page; rejected ones are hidden but can be restored by an admin. APPROVE only a domain that belongs to a US political campaign, candidate, committee or political organization (including a parked domain whose name clearly names a US candidate and office). REJECT non-US politics (any foreign country or city), crypto/spam/scam sites, ordinary businesses that merely contain a word like "elect" or "congress", personal or joke domains, and anything abusive or hateful. Every decision needs a one-sentence "reason" that cites the evidence (what the site says, or what you found searching), stored with the decision. Leave a domain out of the call if you cannot tell; it stays pending. Gated by ci:assign.',
+        inputSchema: {
+          decisions: z
+            .array(
+              z.object({
+                id: z.string().describe("The id returned by list_pending_domains"),
+                decision: z.enum(["approve", "reject"]),
+                reason: z.string().min(1).max(500).describe("One sentence of evidence for this decision"),
+              }),
+            )
+            .min(1)
+            .max(CI_API_LIMITS.MAX_BATCH_SIZE),
+        },
+      },
+      async ({ decisions }, extra) => {
+        try {
+          requireCiScope(extra.authInfo?.scopes, CI_SCOPES.ASSIGN)
+          await assertAutomationEnabled()
+
+          const apiKeyId = extra.authInfo!.extra!.apiKeyId as string
+          await enforceCiRateLimit(apiKeyId, "review_domains")
+
+          const keyName = (extra.authInfo!.extra!.apiKeyName as string | undefined) ?? "api"
+          const result = await reviewDomains(decisions, keyName)
+
+          await logCiApiAction({
+            apiKeyId,
+            action: "review_domains",
+            reasoning: decisions.map((d) => `${d.id}: ${d.decision} - ${d.reason}`).join("\n").slice(0, 4000),
+            targetType: "domain",
+            targetIds: decisions.map((d) => d.id),
+            afterState: { approved: result.approved, rejected: result.rejected },
+          })
+
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] }
+        } catch (error) {
+          return toolError(error)
+        }
+      },
+    )
+
     // ── Tool 3: assign_messages_to_entity ──────────────────────────────────
     server.registerTool(
       "assign_messages_to_entity",
@@ -436,7 +505,6 @@ const handler = createMcpHandler(
           await assertAutomationEnabled()
 
           const apiKeyId = extra.authInfo!.extra!.apiKeyId as string
-          const apiKeyName = extra.authInfo!.extra!.apiKeyName as string
           await enforceCiRateLimit(apiKeyId, "create_entity")
 
           const existing = await prisma.ciEntity.findUnique({ where: { name } })
@@ -469,17 +537,6 @@ const handler = createMcpHandler(
             entityId: result.entity.id,
             afterState: { name, type, description, party, state, donationIdentifiers, ballotpediaUrl },
           })
-
-          sendCiEntityCreatedByApiNotification({
-            entityId: result.entity.id,
-            entityName: name,
-            entityType: type,
-            party,
-            state,
-            reasoning,
-            apiKeyName,
-            createdAt: new Date(),
-          }).catch((err) => console.error("[v0] Failed to send CI entity creation alert email:", err))
 
           return {
             content: [

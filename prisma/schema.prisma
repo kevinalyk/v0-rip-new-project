@@ -1027,7 +1027,11 @@ model CampaignLaunch {
   state          String?  // State abbreviation if the domain name contains a state name or the matched entity has one
   linkedEntityId String?  // CiEntity id when the domain contains a tracked candidate's name
   confidence     String   @default("medium") // "high" | "medium" | "low": how likely this is a US campaign domain
-  hidden         Boolean  @default(false) // Hidden by a super admin; the unique domain keeps it from being re-inserted
+  hidden         Boolean  @default(false) // Legacy manual hide; superseded by reviewStatus = "rejected"
+  reviewStatus   String   @default("pending") // "pending" | "approved" | "rejected": only approved domains show by default
+  reviewReason   String?  // Why the reviewer approved or rejected it
+  reviewedAt     DateTime?
+  reviewedBy     String?  // "grok" for MCP reviews (the API key name) or "admin" for manual ones
   registeredOn   DateTime // Date of the newly registered domains list the domain appeared in
   firstSeenAt    DateTime @default(now())
   
@@ -1036,6 +1040,7 @@ model CampaignLaunch {
   @@index([state])
   @@index([linkedEntityId])
   @@index([hidden, confidence])
+  @@index([reviewStatus, registeredOn])
   }
 
   model Announcement {

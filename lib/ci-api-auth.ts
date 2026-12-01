@@ -143,6 +143,9 @@ export const CI_API_LIMITS = {
   // so an ad-hoc extra article doesn't get blocked, while still bounding a
   // runaway/looping call from publishing dozens of live articles unattended.
   MAX_DIGEST_ARTICLES_PER_DAY: 10,
+  // Domain approvals are cheap and fully reversible (the page can restore any
+  // rejected domain), so the cap only needs to stop a runaway loop.
+  MAX_DOMAIN_REVIEWS_PER_HOUR: 1000,
 }
 
 export class CiApiError extends Error {
@@ -255,9 +258,28 @@ export async function enforceCiRateLimit(
   | "update_news_article"
   | "delete_news_article"
   | "create_changelog_entry"
-  | "update_changelog_entry",
+  | "update_changelog_entry"
+  | "review_domains",
   ): Promise<void> {
   const now = Date.now()
+
+  if (action === "review_domains") {
+    const windowStart = new Date(now - 60 * 60 * 1000)
+    const rows = await prisma.ciApiActionLog.findMany({
+      where: { apiKeyId, action: "review_domains", createdAt: { gte: windowStart } },
+      select: { targetIds: true },
+    })
+    const reviewed = rows.reduce(
+      (sum: number, row: { targetIds: unknown }) => sum + (Array.isArray(row.targetIds) ? row.targetIds.length : 0),
+      0,
+    )
+    if (reviewed >= CI_API_LIMITS.MAX_DOMAIN_REVIEWS_PER_HOUR) {
+      throw new CiApiError(
+        `Rate limit exceeded: max ${CI_API_LIMITS.MAX_DOMAIN_REVIEWS_PER_HOUR} domain reviews per hour`,
+        429,
+      )
+    }
+  }
 
   // assign_messages_to_entity and categorize_messages both result in a
   // message getting an entityId, so they share one combined hourly budget
@@ -392,8 +414,9 @@ export async function logCiApiAction(params: {
   | "delete_news_article"
   | "create_changelog_entry"
   | "update_changelog_entry"
+  | "review_domains"
   reasoning?: string
-  targetType?: "sms" | "campaign" | "entity" | "digest_article" | "news_article" | "changelog_entry"
+  targetType?: "sms" | "campaign" | "entity" | "digest_article" | "news_article" | "changelog_entry" | "domain"
   targetIds?: string[]
   entityId?: string
   beforeState?: unknown

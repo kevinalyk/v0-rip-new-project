@@ -12,7 +12,7 @@ export default function ClientMcpUsagePage() {
   const clientSlug = params.clientSlug as string
   const { user, loading } = useCurrentUser()
 
-  const allowed = !loading && user?.role === "super_admin"
+  const allowed = !loading && user?.role === "super_admin" && clientSlug === "rip"
 
   useEffect(() => {
     if (loading) return

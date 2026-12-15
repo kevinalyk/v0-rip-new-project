@@ -734,7 +734,7 @@ export function Sidebar({ collapsed, setCollapsed, isAdminView = false, onNaviga
                         onClick={() => navigate(`/${selectedClientSlug}/developers/mcp`)}
                       />
                     )}
-                    {userRole === "super_admin" && (
+                    {userRole === "super_admin" && selectedClientSlug === "rip" && (
                       <NavItem
                         icon={<BarChart3 size={18} />}
                         label="MCP Usage"

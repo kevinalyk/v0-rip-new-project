@@ -334,15 +334,67 @@ export async function getMessage(kind: "email" | "sms", id: string) {
 
 export const ENTITY_LIST_MAX_PAGE = 30
 
+export const DONATION_PLATFORMS = ["winred", "actblue", "anedot", "revv", "psqimpact", "engage"] as const
+export type DonationPlatform = (typeof DONATION_PLATFORMS)[number]
+export type DonationPlatformFilter = DonationPlatform | "any" | "none"
+
+// donationIdentifiers is JSON stored as text, and some rows hold non-object values, so parse defensively.
+export function parseDonationPlatforms(raw: unknown): Partial<Record<DonationPlatform, string[]>> {
+  let value = raw
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return {}
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+  const out: Partial<Record<DonationPlatform, string[]>> = {}
+  for (const platform of DONATION_PLATFORMS) {
+    const ids = (value as Record<string, unknown>)[platform]
+    const list = Array.isArray(ids)
+      ? ids.filter((id): id is string => typeof id === "string" && id.trim() !== "")
+      : typeof ids === "string" && ids.trim() !== ""
+        ? [ids]
+        : []
+    if (list.length) out[platform] = list
+  }
+  return out
+}
+
+function matchesPlatformFilters(
+  platforms: Partial<Record<DonationPlatform, string[]>>,
+  include?: DonationPlatformFilter,
+  exclude?: DonationPlatform,
+) {
+  const onPlatforms = Object.keys(platforms) as DonationPlatform[]
+  if (exclude && onPlatforms.includes(exclude)) return false
+  if (!include) return true
+  if (include === "any") return onPlatforms.length > 0
+  if (include === "none") return onPlatforms.length === 0
+  return onPlatforms.includes(include)
+}
+
+type EntityListRow = {
+  name: string
+  type: string | null
+  party: string | null
+  state: string | null
+  office: string | null
+  donationIdentifiers: unknown
+}
+
 export async function listEntities(params: {
   query?: string
   party?: "R" | "D"
   state?: string
   type?: "politician" | "pac" | "organization"
+  donationPlatform?: DonationPlatformFilter
+  excludeDonationPlatform?: DonationPlatform
   limit: number
   page: number
 }) {
-  const { query, party, state, type, limit, page } = params
+  const { query, party, state, type, donationPlatform, excludeDonationPlatform, limit, page } = params
   const where = {
     isCorporate: false,
     ...(query ? { name: { contains: query, mode: "insensitive" as const } } : {}),
@@ -350,26 +402,46 @@ export async function listEntities(params: {
     ...(state ? { state: { equals: state, mode: "insensitive" as const } } : {}),
     ...(type ? { type } : {}),
   }
-  const [rows, total] = await Promise.all([
-    prisma.ciEntity.findMany({
-      where,
-      orderBy: { name: "asc" },
-      skip: (page - 1) * limit,
-      take: limit,
-      select: { name: true, type: true, party: true, state: true, office: true },
-    }),
-    prisma.ciEntity.count({ where }),
-  ])
+  const select = { name: true, type: true, party: true, state: true, office: true, donationIdentifiers: true }
+
+  let pageRows: { row: EntityListRow; platforms: Partial<Record<DonationPlatform, string[]>> }[]
+  let total: number
+  const platformCounts: Partial<Record<DonationPlatform | "none", number>> = {}
+
+  if (donationPlatform || excludeDonationPlatform) {
+    // Platform data isn't queryable in SQL, so filter the other-filtered set in memory, then page it.
+    const all = (await prisma.ciEntity.findMany({ where, orderBy: { name: "asc" }, select })) as EntityListRow[]
+    const matched = all
+      .map((row) => ({ row, platforms: parseDonationPlatforms(row.donationIdentifiers) }))
+      .filter((e) => matchesPlatformFilters(e.platforms, donationPlatform, excludeDonationPlatform))
+    for (const e of matched) {
+      const keys = Object.keys(e.platforms) as DonationPlatform[]
+      if (!keys.length) platformCounts.none = (platformCounts.none ?? 0) + 1
+      for (const k of keys) platformCounts[k] = (platformCounts[k] ?? 0) + 1
+    }
+    total = matched.length
+    pageRows = matched.slice((page - 1) * limit, page * limit)
+  } else {
+    const [rows, count] = await Promise.all([
+      prisma.ciEntity.findMany({ where, orderBy: { name: "asc" }, skip: (page - 1) * limit, take: limit, select }),
+      prisma.ciEntity.count({ where }),
+    ])
+    total = count
+    pageRows = (rows as EntityListRow[]).map((row) => ({ row, platforms: parseDonationPlatforms(row.donationIdentifiers) }))
+  }
+
   return {
-    totals: { total },
+    totals: { total, ...(donationPlatform || excludeDonationPlatform ? { byDonationPlatform: platformCounts } : {}) },
     pagination: { page, limit, hasMore: page * limit < total },
-    results: (rows as { name: string; type: string | null; party: string | null; state: string | null; office: string | null }[]).map((e) => ({
+    results: pageRows.map(({ row: e, platforms }) => ({
       name: e.name,
       slug: nameToSlug(e.name),
       type: e.type,
       party: e.party,
       state: e.state,
       office: e.office,
+      donationPlatforms: Object.keys(platforms),
+      donationIdentifiers: platforms,
     })),
   }
 }
@@ -461,10 +533,21 @@ export async function getEntityBySlug(slug: string) {
   // Names are the stable key; slugs are derived, so match on the derived slug.
   const candidates = await prisma.ciEntity.findMany({
     where: { isCorporate: false },
-    select: { id: true, name: true, type: true, party: true, state: true, office: true, description: true, bio: true },
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      party: true,
+      state: true,
+      office: true,
+      description: true,
+      bio: true,
+      donationIdentifiers: true,
+    },
   })
   const entity = candidates.find((e: { name: string }) => nameToSlug(e.name) === slug)
   if (!entity) throw new CiApiError("Entity not found", 404)
+  const donationIdentifiers = parseDonationPlatforms(entity.donationIdentifiers)
 
   const [emailCount, smsCount, lastEmail, lastSms] = await Promise.all([
     prisma.competitiveInsightCampaign.count({
@@ -495,6 +578,8 @@ export async function getEntityBySlug(slug: string) {
     office: entity.office,
     description: entity.description,
     bio: entity.bio,
+    donationPlatforms: Object.keys(donationIdentifiers),
+    donationIdentifiers,
     emailCount,
     smsCount,
     lastMessageAt,

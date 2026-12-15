@@ -25,7 +25,14 @@ import {
   verifyClientMcpToken,
 } from "@/lib/client-mcp"
 import { CiApiError } from "@/lib/ci-api-auth"
-import { getEntityBySlug, getMessage, listEntities, listNewCampaignLaunches, searchContent } from "@/lib/ci-content-search"
+import {
+  DONATION_PLATFORMS,
+  getEntityBySlug,
+  getMessage,
+  listEntities,
+  listNewCampaignLaunches,
+  searchContent,
+} from "@/lib/ci-content-search"
 
 export const maxDuration = 60
 
@@ -149,12 +156,18 @@ const handler = createMcpHandler(
       "list_entities",
       {
         title: "List Entities",
-        description: "Lists and filters senders (politicians, PACs, organizations) in the directory. Returns name, slug, type, party, state and office.",
+        description:
+          'Lists and filters senders (politicians, PACs, organizations) in the directory. Returns name, slug, type, party, state, office, donationPlatforms (e.g. ["winred"]) and donationIdentifiers (the platform page slugs, e.g. {"winred": ["nrcc"]}). Filter by donationPlatform ("any" = on at least one platform, "none" = no known platform) and/or excludeDonationPlatform, e.g. party "R" + excludeDonationPlatform "winred" for Republicans not on WinRed. When a platform filter is used, totals.byDonationPlatform counts the matched entities per platform. Platform data comes from donation links seen in their messages, so "none" means none detected, not confirmed absent.',
         inputSchema: {
           query: z.string().max(100).optional().describe("Name contains"),
           party: z.enum(["R", "D"]).optional(),
           state: z.string().max(2).optional().describe("Two-letter state code"),
           type: z.enum(["politician", "pac", "organization"]).optional(),
+          donationPlatform: z
+            .enum([...DONATION_PLATFORMS, "any", "none"])
+            .optional()
+            .describe('Only entities on this donation platform. "any" = at least one platform, "none" = no platform detected'),
+          excludeDonationPlatform: z.enum(DONATION_PLATFORMS).optional().describe("Leave out entities on this donation platform"),
           limit: z.number().int().min(1).max(CLIENT_MCP_LIMITS.MAX_ENTITY_PAGE_SIZE).default(25),
           page: z.number().int().min(1).max(20).default(1),
         },
@@ -176,7 +189,7 @@ const handler = createMcpHandler(
       "get_entity",
       {
         title: "Get Entity",
-        description: "Fetches one entity by slug (from search_content or list_entities) with profile details and email/SMS message counts.",
+        description: "Fetches one entity by slug (from search_content or list_entities) with profile details, donation platforms and identifiers (WinRed, ActBlue, Anedot, Revv, PSQ Impact, Engage), and email/SMS message counts.",
         inputSchema: {
           slug: z.string().min(1).max(150),
         },

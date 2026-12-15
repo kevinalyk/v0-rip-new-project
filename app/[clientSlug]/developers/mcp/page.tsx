@@ -12,9 +12,10 @@ export default function ClientMcpPage() {
   const clientSlug = params.clientSlug as string
   const { user, loading } = useCurrentUser()
 
-  // Pilot: super admins plus users of RIP and Red Spark Strategy. The plan gate
+  // Pilot: super admins plus users of RIP, Red Spark Strategy and WinRed. The plan gate
   // and pilot allowlist are enforced server-side and surfaced in the content.
-  const allowed = !loading && !!user && (clientSlug === "rip" || clientSlug === "redsparkstrategy")
+  const allowed =
+    !loading && !!user && (clientSlug === "rip" || clientSlug === "redsparkstrategy" || clientSlug === "winred")
 
   useEffect(() => {
     if (loading) return

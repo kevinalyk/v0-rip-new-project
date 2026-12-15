@@ -99,10 +99,11 @@ export function Sidebar({ collapsed, setCollapsed, isAdminView = false, onNaviga
   const [reportProblemOpen, setReportProblemOpen] = useState(false)
 
   // Developers section is a pilot: visible to super admins and to users of the
-  // pilot clients (RIP, Red Spark Strategy) while those clients are selected.
+  // pilot clients (RIP, Red Spark Strategy, WinRed) while those clients are selected.
   // The MCP Access item additionally requires a qualifying plan (Professional / Enterprise).
   const showDevelopersNav =
-    userRole !== null && (selectedClientSlug === "rip" || selectedClientSlug === "redsparkstrategy")
+    userRole !== null &&
+    (selectedClientSlug === "rip" || selectedClientSlug === "redsparkstrategy" || selectedClientSlug === "winred")
   const { data: mcpStatus } = useSWR<{ eligible: boolean } | null>(
     showDevelopersNav ? `/api/client-mcp/status?clientSlug=${selectedClientSlug}` : null,
     (url: string) => fetch(url, { credentials: "include" }).then((res) => (res.ok ? res.json() : null)),

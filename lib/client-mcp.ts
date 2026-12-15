@@ -27,7 +27,7 @@ export const CLIENT_MCP_ALLOWED_PLANS = ["all", "enterprise"] as const
 // Pilot rollout: only these clients can use Client MCP, enforced server-side on
 // every call (status, key creation, MCP requests). Remove the check in
 // getClientMcpEligibility to open it to all Professional / Enterprise clients.
-export const CLIENT_MCP_PILOT_SLUGS = ["rip", "redsparkstrategy"] as const
+export const CLIENT_MCP_PILOT_SLUGS = ["rip", "redsparkstrategy", "winred"] as const
 
 export const CLIENT_MCP_LIMITS = {
   MAX_ACTIVE_KEYS_PER_CLIENT: 5,
